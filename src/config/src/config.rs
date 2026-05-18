@@ -902,6 +902,12 @@ pub struct Common {
     // ZO_LOCAL_MODE_STORAGE is ignored when ZO_LOCAL_MODE is set to false
     #[env_config(name = "ZO_LOCAL_MODE_STORAGE", default = "disk")]
     pub local_mode_storage: String,
+    #[env_config(
+        name = "ZO_LOW_MEMORY_MODE",
+        default = false,
+        help = "Cap cpu_num-scaled thread/worker pools and mem_table_max_size for resource-constrained deployments (e.g. 4 GiB ARM SBCs). Each individual *_thread_num / *_worker_num / ZO_MEM_TABLE_MAX_SIZE env var, if set explicitly, still takes precedence."
+    )]
+    pub low_memory_mode: bool,
     pub is_local_storage: bool,
     #[env_config(name = "ZO_CLUSTER_COORDINATOR", default = "nats")]
     pub cluster_coordinator: String,
@@ -2573,79 +2579,109 @@ fn check_limit_config(cfg: &mut Config) -> Result<(), anyhow::Error> {
     // set at least 2 threads
     let cpu_num = max(2, cfg.limit.real_cpu_num);
     cfg.limit.cpu_num = cpu_num;
+    let default_limit_threads = |low_memory_mode: bool, normal: usize, low: usize| {
+        if low_memory_mode { low } else { normal }
+    };
     if cfg.limit.http_worker_num == 0 {
-        cfg.limit.http_worker_num = cpu_num;
+        cfg.limit.http_worker_num = default_limit_threads(cfg.common.low_memory_mode, cpu_num, 2);
     }
     if cfg.limit.http_worker_max_blocking == 0 {
         cfg.limit.http_worker_max_blocking = 256;
     }
     if cfg.limit.grpc_runtime_worker_num == 0 {
-        cfg.limit.grpc_runtime_worker_num = cpu_num;
+        cfg.limit.grpc_runtime_worker_num =
+            default_limit_threads(cfg.common.low_memory_mode, cpu_num, 2);
     }
     if cfg.limit.grpc_runtime_blocking_worker_num == 0 {
-        cfg.limit.grpc_runtime_blocking_worker_num = 512;
+        cfg.limit.grpc_runtime_blocking_worker_num =
+            default_limit_threads(cfg.common.low_memory_mode, 512, 64);
     }
     if cfg.limit.job_runtime_worker_num == 0 {
-        cfg.limit.job_runtime_worker_num = cpu_num;
+        cfg.limit.job_runtime_worker_num =
+            default_limit_threads(cfg.common.low_memory_mode, cpu_num, 2);
     }
     if cfg.limit.job_runtime_blocking_worker_num == 0 {
-        cfg.limit.job_runtime_blocking_worker_num = 512;
+        cfg.limit.job_runtime_blocking_worker_num =
+            default_limit_threads(cfg.common.low_memory_mode, 512, 64);
     }
     // HACK for thread_num equal to CPU core * 4
     if cfg.limit.query_thread_num == 0 {
-        if cfg.common.local_mode {
-            cfg.limit.query_thread_num = cpu_num;
-        } else {
-            cfg.limit.query_thread_num = cpu_num * 4;
-        }
+        cfg.limit.query_thread_num = default_limit_threads(
+            cfg.common.low_memory_mode,
+            if cfg.common.local_mode {
+                cpu_num
+            } else {
+                cpu_num * 4
+            },
+            2,
+        );
     }
     if cfg.limit.query_index_thread_num == 0 {
-        if cfg.common.local_mode {
-            cfg.limit.query_index_thread_num = cpu_num;
-        } else {
-            cfg.limit.query_index_thread_num = cpu_num * 4;
-        }
+        cfg.limit.query_index_thread_num = default_limit_threads(
+            cfg.common.low_memory_mode,
+            if cfg.common.local_mode {
+                cpu_num
+            } else {
+                cpu_num * 4
+            },
+            2,
+        );
     }
 
     if cfg.limit.file_download_thread_num == 0 {
-        cfg.limit.file_download_thread_num = std::cmp::max(1, cpu_num / 2);
+        cfg.limit.file_download_thread_num =
+            default_limit_threads(cfg.common.low_memory_mode, std::cmp::max(1, cpu_num / 2), 1);
     }
 
     if cfg.limit.file_download_priority_queue_thread_num == 0 {
-        cfg.limit.file_download_priority_queue_thread_num = std::cmp::max(1, cpu_num / 2);
+        cfg.limit.file_download_priority_queue_thread_num =
+            default_limit_threads(cfg.common.low_memory_mode, std::cmp::max(1, cpu_num / 2), 1);
     }
 
     // HACK for move_file_thread_num equal to CPU core
     if cfg.limit.file_move_thread_num == 0 {
-        if cfg.common.local_mode {
-            cfg.limit.file_move_thread_num = std::cmp::max(1, cpu_num / 2);
-        } else {
-            cfg.limit.file_move_thread_num = cpu_num;
-        }
+        cfg.limit.file_move_thread_num = default_limit_threads(
+            cfg.common.low_memory_mode,
+            if cfg.common.local_mode {
+                std::cmp::max(1, cpu_num / 2)
+            } else {
+                cpu_num
+            },
+            2,
+        );
     }
     // HACK for file_merge_thread_num equal to CPU core
     if cfg.limit.file_merge_thread_num == 0 {
-        if cfg.common.local_mode {
-            cfg.limit.file_merge_thread_num = std::cmp::max(1, cpu_num / 2);
-        } else {
-            cfg.limit.file_merge_thread_num = cpu_num;
-        }
+        cfg.limit.file_merge_thread_num = default_limit_threads(
+            cfg.common.low_memory_mode,
+            if cfg.common.local_mode {
+                std::cmp::max(1, cpu_num / 2)
+            } else {
+                cpu_num
+            },
+            2,
+        );
     }
     // HACK for mem_dump_thread_num equal to CPU core
     if cfg.limit.mem_dump_thread_num == 0 {
-        cfg.limit.mem_dump_thread_num = cpu_num;
+        cfg.limit.mem_dump_thread_num =
+            default_limit_threads(cfg.common.low_memory_mode, cpu_num, 1);
     }
     // HACK for vortex_thread_num equal to CPU core
     if cfg.limit.vortex_thread_num == 0 {
-        cfg.limit.vortex_thread_num = cpu_num;
+        cfg.limit.vortex_thread_num = default_limit_threads(cfg.common.low_memory_mode, cpu_num, 1);
     }
     // HACK for usage_reporting_thread_num equal to half of CPU core
     if cfg.limit.usage_reporting_thread_num == 0 {
-        if cfg.common.local_mode {
-            cfg.limit.usage_reporting_thread_num = std::cmp::max(1, cpu_num / 2);
-        } else {
-            cfg.limit.usage_reporting_thread_num = cpu_num;
-        }
+        cfg.limit.usage_reporting_thread_num = default_limit_threads(
+            cfg.common.low_memory_mode,
+            if cfg.common.local_mode {
+                std::cmp::max(1, cpu_num / 2)
+            } else {
+                cpu_num
+            },
+            1,
+        );
     }
     if cfg.limit.file_push_interval == 0 {
         cfg.limit.file_push_interval = 10;
@@ -3070,7 +3106,9 @@ fn check_memory_config(cfg: &mut Config) -> Result<(), anyhow::Error> {
 
     // for memtable limit check
     if cfg.limit.mem_table_max_size == 0 {
-        if cfg.common.local_mode {
+        if cfg.common.low_memory_mode {
+            cfg.limit.mem_table_max_size = 64 * 1024 * 1024; // 64 MiB hard ceiling
+        } else if cfg.common.local_mode {
             cfg.limit.mem_table_max_size = mem_total / 4; // 25%
         } else {
             cfg.limit.mem_table_max_size = mem_total / 2; // 50%
@@ -4046,6 +4084,52 @@ mod tests {
         cfg.limit.logs_query_retention = "weekly".to_string();
         check_limit_config(&mut cfg).unwrap();
         assert_eq!(cfg.limit.logs_query_retention, "weekly");
+    }
+
+    #[test]
+    fn test_check_limit_config_low_memory_mode_defaults() {
+        let mut cfg = Config::init().unwrap();
+        cfg.common.low_memory_mode = true;
+        cfg.common.local_mode = true;
+        cfg.limit.http_worker_num = 0;
+        cfg.limit.grpc_runtime_worker_num = 0;
+        cfg.limit.grpc_runtime_blocking_worker_num = 0;
+        cfg.limit.job_runtime_worker_num = 0;
+        cfg.limit.job_runtime_blocking_worker_num = 0;
+        cfg.limit.query_thread_num = 0;
+        cfg.limit.query_index_thread_num = 0;
+        cfg.limit.file_download_thread_num = 0;
+        cfg.limit.file_download_priority_queue_thread_num = 0;
+        cfg.limit.file_move_thread_num = 0;
+        cfg.limit.file_merge_thread_num = 0;
+        cfg.limit.mem_dump_thread_num = 0;
+        cfg.limit.vortex_thread_num = 0;
+        cfg.limit.usage_reporting_thread_num = 0;
+        check_limit_config(&mut cfg).unwrap();
+
+        assert_eq!(cfg.limit.http_worker_num, 2);
+        assert_eq!(cfg.limit.grpc_runtime_worker_num, 2);
+        assert_eq!(cfg.limit.grpc_runtime_blocking_worker_num, 64);
+        assert_eq!(cfg.limit.job_runtime_worker_num, 2);
+        assert_eq!(cfg.limit.job_runtime_blocking_worker_num, 64);
+        assert_eq!(cfg.limit.query_thread_num, 2);
+        assert_eq!(cfg.limit.query_index_thread_num, 2);
+        assert_eq!(cfg.limit.file_download_thread_num, 1);
+        assert_eq!(cfg.limit.file_download_priority_queue_thread_num, 1);
+        assert_eq!(cfg.limit.file_move_thread_num, 2);
+        assert_eq!(cfg.limit.file_merge_thread_num, 2);
+        assert_eq!(cfg.limit.mem_dump_thread_num, 1);
+        assert_eq!(cfg.limit.vortex_thread_num, 1);
+        assert_eq!(cfg.limit.usage_reporting_thread_num, 1);
+    }
+
+    #[test]
+    fn test_check_limit_config_low_memory_mode_respects_explicit_values() {
+        let mut cfg = Config::init().unwrap();
+        cfg.common.low_memory_mode = true;
+        cfg.limit.vortex_thread_num = 8;
+        check_limit_config(&mut cfg).unwrap();
+        assert_eq!(cfg.limit.vortex_thread_num, 8);
     }
 
     #[test]

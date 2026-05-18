@@ -73,6 +73,10 @@ Build the binary:
 cargo build --release
 ```
 
+## Resource-constrained deployments
+
+Set `ZO_LOW_MEMORY_MODE=true` to cap the default cpu-scaled thread and worker pools and to cap the automatic `mem_table_max_size` default at 64 MiB for smaller hosts. Individual `*_thread_num`, `*_worker_num`, and `ZO_MEM_TABLE_MAX_SIZE` environment variables still take precedence when explicitly set.
+
 ## Developing
 
 Once you have the source code cloned you can start development.
